@@ -216,17 +216,20 @@ else:
                     "What is hypoglycemia, what are the symptoms of low blood sugar, and how do I manage it using the 15-15 rule?"
                 )
         with cols[3]:
-            if st.button("📋 Sample: High-Risk T2D Lab", use_container_width=True):
+            if st.button("📚 Explain Lecture / Paper Topic", use_container_width=True):
                 st.session_state["preset_patient_data"] = (
-                    "PATIENT LAB REPORT:\n"
-                    "- Fasting Plasma Glucose: 168 mg/dL\n"
-                    "- HbA1c: 8.2%\n"
-                    "- Urine Ketones: Negative\n"
-                    "- C-Peptide: 2.1 ng/mL\n"
-                    "- Symptoms: Frequent nighttime urination, persistent fatigue."
+                    "LECTURE SLIDE DECK (Slide 1-4):\n"
+                    "- Topic: SGLT2 Inhibitors and Renal Hemodynamics in Type 2 Diabetes.\n"
+                    "- Slide 1: SGLT2 receptor responsible for 90% glucose reabsorption in S1 proximal tubule.\n"
+                    "- Slide 2: Inhibition promotes natriuresis and restores tubuloglomerular feedback (TGF).\n"
+                    "- Slide 3: Afferent arteriolar vasoconstriction reduces intraglomerular pressure and slows eGFR decline.\n"
+                    "- Slide 4: Cardiorenal outcome trials (EMPA-REG, DAPA-CKD) demonstrate reduction in heart failure hospitalization."
                 )
-                st.session_state["preset_query"] = "Interpret my lab values, determine my triage status, and outline questions for my doctor."
-
+                st.session_state["preset_query"] = (
+                    "Break down the renal hemodynamics and tubuloglomerular feedback mechanisms from these slides "
+                    "in depth with high-yield clinical board review pearls."
+                )
+                st.rerun()
     st.markdown("<br>", unsafe_allow_html=True)
 
     # Render ONLY this portal's isolated chat history (Chronological)
@@ -274,11 +277,17 @@ else:
                     st.markdown(f"[Source URL]({p.get('url')})")
                     st.divider()
 
-    # In-bar '+' Chat Input
+    # In-bar '+' Chat Input (Now supports PDF, PPTX, PNG, JPG, TXT)
+    input_placeholder = (
+        "Ask a clinical question, or click '+' to attach research PDF / lecture PPTX / Image..."
+        if is_student else
+        "Ask DiabRAG, or click '+' to attach lab PDF / Image..."
+    )
+
     chat_submission = st.chat_input(
-        f"Ask DiabRAG ({'CDS Mode' if is_student else 'Triage Mode'}), or click '+' to attach lab PDF/Image...",
+        input_placeholder,
         accept_file=True,
-        file_type=["pdf", "png", "jpg", "jpeg", "txt"]
+        file_type=["pdf", "pptx", "ppt", "png", "jpg", "jpeg", "txt"]
     )
 
     default_query = st.session_state.pop("preset_query", "")
@@ -296,7 +305,7 @@ else:
 
         if uploaded_files:
             primary_file = uploaded_files[0]
-            with st.spinner(f"Analyzing {primary_file.name} with Multimodal Vision OCR..."):
+            with st.spinner(f"Parsing {primary_file.name}..."):
                 parsed_res = PatientDocumentParser.process_uploaded_file(primary_file)
                 if parsed_res:
                     active_patient_text = parsed_res["text"]
@@ -305,11 +314,18 @@ else:
                     if parsed_res["is_image"]:
                         attached_image_bytes = parsed_res["file_bytes"]
 
+        # Intelligent default prompt if user attaches a file and hits Enter without typing
         if not user_query and active_patient_text:
-            user_query = (
-                "Please analyze this attached medical report: extract all biomarkers, determine clinical triage status, "
-                "and outline evidence-based next steps."
-            )
+            if is_student:
+                user_query = (
+                    "Please analyze this attached medical document/presentation: explain the core clinical concepts, "
+                    "break down the underlying pathophysiological mechanisms, and summarize the key takeaways for medical study."
+                )
+            else:
+                user_query = (
+                    "Please analyze this attached medical report: extract all biomarkers, determine clinical triage status, "
+                    "and outline evidence-based next steps."
+                )
 
     elif default_query:
         user_query = default_query

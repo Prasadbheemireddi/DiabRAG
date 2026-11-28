@@ -1,7 +1,10 @@
 """
-Patient Medical Document & Image Parser.
-Extracts clinical text from PDFs, text files, and lab report photos/images
-using pypdf and Gemini Vision multimodal OCR.
+Clinical & Educational Document Parser.
+Extracts medical text from:
+1. Digital PDFs (pypdf)
+2. PowerPoint Presentations / Lecture Slides (.pptx via python-pptx)
+3. Medical photos / scan images (Gemini Vision OCR)
+4. Plain text documents (.txt)
 """
 
 from typing import Dict, Any, Optional
@@ -13,21 +16,31 @@ from google.genai import types
 from config import GEMINI_API_KEY, GEMINI_MODEL
 from utils.logger import setup_logger
 
-logger = setup_logger("PatientDocParser")
+logger = setup_logger("DocumentParser")
 
 class PatientDocumentParser:
     @staticmethod
-    def process_uploaded_file(uploaded_file) -> Optional[Dict[str, Any]]:
-        """
-        Parses uploaded file and returns a structured dictionary:
-        {
-            'text': extracted_text,
-            'file_name': name,
-            'is_image': bool,
-            'file_bytes': bytes,
-            'doc_type': 'Medical Photo / Scan' | 'PDF Laboratory Report' | 'Text Document'
-        }
-        """
+    def extract_pptx_text(file_bytes: bytes) -> str:
+        """Extracts text from PowerPoint slides (.pptx)."""
+        try:
+            from pptx import Presentation
+            prs = Presentation(io.BytesIO(file_bytes))
+            slide_texts = []
+            for slide_idx, slide in enumerate(prs.slides, start=1):
+                cur_slide = []
+                for shape in slide.shapes:
+                    if shape.has_text_frame and shape.text.strip():
+                        cur_slide.append(shape.text.strip())
+                if cur_slide:
+                    slide_texts.append(f"\n--- Slide {slide_idx} ---\n" + "\n".join(cur_slide))
+            return "\n".join(slide_texts)
+        except Exception as e:
+            logger.error(f"Error parsing PPTX presentation: {e}")
+            return ""
+
+    @classmethod
+    def process_uploaded_file(cls, uploaded_file) -> Optional[Dict[str, Any]]:
+        """Parses PDF, PPTX, TXT, or Image (PNG/JPG/JPEG)."""
         if uploaded_file is None:
             return None
 
@@ -38,11 +51,26 @@ class PatientDocumentParser:
         doc_type = "Document"
 
         try:
-            # 1. Handle Medical Lab Images (PNG, JPG, JPEG, WEBP) via Gemini Vision
-            if any(file_name.endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp"]):
+            # 1. PowerPoint Slides (.pptx) for Students/Specialists
+            if file_name.endswith((".pptx", ".ppt")):
+                doc_type = "Medical Presentation Slides (.pptx)"
+                logger.info(f"Extracting slides from PowerPoint: {uploaded_file.name}")
+                extracted_text = cls.extract_pptx_text(file_bytes)
+
+            # 2. PDF Documents (Research papers, guidelines, lab reports)
+            elif file_name.endswith(".pdf"):
+                doc_type = "Medical Document / PDF"
+                pdf_reader = PdfReader(io.BytesIO(file_bytes))
+                for page_idx, page in enumerate(pdf_reader.pages):
+                    text = page.extract_text()
+                    if text:
+                        extracted_text += f"\n--- Page {page_idx + 1} ---\n" + text
+
+            # 3. Medical Images (PNG, JPG, JPEG, WEBP) via Gemini Vision
+            elif any(file_name.endswith(ext) for ext in [".png", ".jpg", ".jpeg", ".webp"]):
                 is_image = True
-                doc_type = "Medical Photo / Image Scan"
-                logger.info(f"Analyzing medical report image with Gemini Vision: {uploaded_file.name}")
+                doc_type = "Medical Image / Scan"
+                logger.info(f"Transcribing image with Gemini Vision: {uploaded_file.name}")
                 
                 client = genai.Client(api_key=GEMINI_API_KEY)
                 mime = uploaded_file.type or "image/jpeg"
@@ -51,36 +79,22 @@ class PatientDocumentParser:
                     contents=[
                         types.Part.from_bytes(data=file_bytes, mime_type=mime),
                         (
-                            "You are an expert medical lab multimodal analyst. "
-                            "Visually inspect this medical report/image and transcribe:\n"
-                            "1. Patient Name/ID and Date (if visible).\n"
-                            "2. Every laboratory biomarker test name, numerical result, unit, and standard reference interval.\n"
-                            "3. Note any visually flagged abnormal results (e.g., printed bold text, [H] for high, [L] for low, red asterisks).\n"
-                            "4. Transcribe any doctor's handwritten notes, remarks, or diagnostic impressions.\n"
-                            "Format the output as clean, structured clinical text."
+                            "Extract and transcribe all clinical text, diagrams, lab values, tables, "
+                            "and medical notes from this image into clean, structured text."
                         )
                     ]
                 )
                 extracted_text = response.text or ""
 
-            # 2. Handle PDF Lab Documents via pypdf
-            elif file_name.endswith(".pdf"):
-                doc_type = "PDF Laboratory Report"
-                pdf_reader = PdfReader(io.BytesIO(file_bytes))
-                for page_idx, page in enumerate(pdf_reader.pages):
-                    text = page.extract_text()
-                    if text:
-                        extracted_text += f"\n--- Page {page_idx + 1} ---\n" + text
-
-            # 3. Handle Plain Text
+            # 4. Plain Text
             elif file_name.endswith(".txt"):
-                doc_type = "Text Clinical Document"
+                doc_type = "Text Document"
                 extracted_text = file_bytes.decode("utf-8", errors="ignore")
 
             cleaned = re.sub(r"\s+", " ", extracted_text).strip()
-            truncated = cleaned[:6500]
+            truncated = cleaned[:7500]
             
-            logger.info(f"Multimodal Parser extracted {len(truncated)} chars from {uploaded_file.name} [{doc_type}]")
+            logger.info(f"Extracted {len(truncated)} chars from {uploaded_file.name} [{doc_type}]")
             
             return {
                 "text": truncated,
@@ -91,5 +105,5 @@ class PatientDocumentParser:
             }
 
         except Exception as e:
-            logger.error(f"Error in multimodal processing of {uploaded_file.name}: {e}")
+            logger.error(f"Error processing {uploaded_file.name}: {e}")
             return None

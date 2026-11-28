@@ -80,10 +80,15 @@ class DiabetesAdaptiveRAG:
         start_time = time.time()
         
         # --- STEP 0: DETERMINISTIC CLINICAL TRIAGE LAYER (Executed First) ---
-        triage_override = ClinicalTriageEngine.evaluate_triage(query)
-        if triage_override:
-            logger.info(f"Clinical Safety Override Engaged: {triage_override['triage_banner']}")
-
+        # --- STEP 0: DETERMINISTIC CLINICAL TRIAGE LAYER ---
+        # Only evaluate triage if patient mode, or if actual lab report/patient data is provided!
+        is_patient_data = any(w in query.lower() for w in ["patient", "report", "lab", "test", "my ", "fpg", "a1c", "blood sugar", "triglycerides:"])
+        
+        triage_override = None
+        if user_mode == "patient" or is_patient_data:
+            triage_override = ClinicalTriageEngine.evaluate_triage(query)
+            if triage_override:
+                logger.info(f"Clinical Safety Override Engaged ({user_mode.upper()}): {triage_override['triage_banner']}")
         # Resolve contextual query if this is a follow-up turn
         search_query = self.contextualize_query(query, chat_history or [])
 

@@ -1,11 +1,9 @@
 """
-Grounded Answer Generation Engine with Flexible Clinical Response Framework.
+Grounded Answer Generation Engine with Persona-Differentiated Triage & CDS Architecture.
 Features:
-1. Flexible Specialist Framework: Dynamically adapts clinical domains (Pathophysiology,
-   Diagnostics, GDMT, Monitoring) to query scope without rigid boilerplate padding.
-2. Patient Triage Mode: Natural, jargon-free prose with automatic urgency grading.
-3. Deterministic Vancouver-Style Citations [[1]](url) with URL auto-repair.
-4. Deterministic Clinical Safety & Triage Overrides (Rule of Maximum Severity).
+1. Patient Mode: Displays consumer triage urgency headers (Emergency / Priority / Routine).
+2. Specialist CDS Mode: Zero consumer triage headers; uses physician-grade Clinical Risk Stratification.
+3. Deterministic URL auto-repair and Vancouver-style clickable references.
 """
 
 import time
@@ -43,21 +41,16 @@ class DeterministicCitationProcessor:
 
     @classmethod
     def sanitize_url(cls, raw_url: str) -> str:
-        """Inspects and rewrites any deprecated URL to a verified live destination."""
         if not raw_url or raw_url == "#":
             return "https://medlineplus.gov/diabetes.html"
-
         url_clean = raw_url.strip()
         for broken_pattern, live_target in cls.URL_REPAIR_MAP.items():
             if broken_pattern in url_clean:
-                logger.info(f"URL Auto-Repair: Remapped '{url_clean}' -> '{live_target}'")
                 return live_target
-
         return url_clean
 
     @classmethod
     def process_citations(cls, raw_answer: str, passages: List[Dict[str, Any]], user_mode: str = "patient") -> str:
-        """Processes citations with guaranteed working URLs and audience-differentiated styles."""
         clean_text = re.split(r"(?i)\n#{1,4}\s*(?:references|sources|citations|clinical evidence)", raw_answer)[0].strip()
         clean_text = re.split(r"(?i)\n>\s*\*?disclaimer", clean_text)[0].strip()
 
@@ -73,10 +66,8 @@ class DeterministicCitationProcessor:
         if not cited_indices:
             cited_indices = set(range(1, len(passages) + 1))
 
-        # --- CATEGORY 1: PATIENT & CAREGIVER FORMAT ---
         if user_mode == "patient":
             patient_text = re.sub(r"\s*\[\d+(?:,\s*\d+)*\]", "", clean_text)
-
             sources_section = "\n\n---\n\n### 🏥 Trusted Medical References Consulted\n"
             sources_section += "*This guidance is grounded in active clinical guidelines from recognized institutions:*\n\n"
             
@@ -94,8 +85,6 @@ class DeterministicCitationProcessor:
                     sources_section += f"- **{org_name}:** [{title}]({safe_url})\n"
 
             return f"{patient_text}{sources_section}\n\n> *{MEDICAL_DISCLAIMER}*"
-
-        # --- CATEGORY 2: MEDICAL SPECIALIST FORMAT (Vancouver-style links [[1]](url)) ---
         else:
             specialist_text = clean_text
             for idx in sorted(cited_indices, reverse=True):
@@ -137,9 +126,8 @@ class AnswerGenerator:
         chat_history: List[Dict[str, Any]] = None,
         triage_override: Optional[Dict[str, Any]] = None
     ) -> str:
-        """Synthesizes clinical answers with flexible response framing and deterministic citations."""
+        """Synthesizes clinical answers respecting portal persona and clinical context."""
         
-        # Build numbered evidence list with sanitized active URLs
         evidence_text = ""
         for i, p in enumerate(passages, start=1):
             src_raw = p.get("source", "Clinical Reference")
@@ -171,74 +159,92 @@ class AnswerGenerator:
                 a = turn.get("answer", "")
                 history_text += f"User: {q}\nAssistant: {a[:200]}...\n"
 
-        # Deterministic Safety Override
+        # ======================================================================
+        # PERSONA-SPECIFIC TRIAGE & CLINICAL SAFETY DIRECTIVES
+        # ======================================================================        
+        # 1. Initialize safety_override_prompt as empty so it never causes UnboundLocalError
         safety_override_prompt = ""
-        if triage_override:
-            banner = triage_override["triage_banner"]
-            findings_str = "\n".join([f"- {f}" for f in triage_override.get("findings", [])])
 
-            safety_override_prompt = (
-                f"\nCRITICAL DETERMINISTIC SAFETY OVERRIDE (MANDATORY):\n"
-                f"Display this exact header at the top:\n"
-                f"### {banner}\n\n"
-                f"Clinical Findings to Enforce:\n{findings_str}\n"
-            )
-            if triage_override.get("pancreatitis_alert"):
-                safety_override_prompt += (
-                    "- Explain that Triglycerides >=1,000 mg/dL carries an acute risk of ACUTE PANCREATITIS.\n"
-                    "- Ask about severe upper abdominal/back pain, nausea, vomiting.\n"
-                    "- Mandate same-day evaluation, very-low-fat diet (<10-15% fat), complete alcohol elimination.\n"
+        # 2. Select Persona Prompt based on active portal (Only ONE will be chosen)
+        if user_mode == "patient":
+            # ==================================================================
+            # PERSONA 1: PATIENT & CAREGIVER PORTAL
+            # ==================================================================
+            if triage_override:
+                banner = triage_override["triage_banner"]
+                findings_str = "\n".join([f"- {f}" for f in triage_override.get("findings", [])])
+                safety_override_prompt = (
+                    f"\nMANDATORY PATIENT TRIAGE DIRECTIVE:\n"
+                    f"Display this exact triage urgency banner at the absolute top of your response:\n"
+                    f"### {banner}\n\n"
+                    f"Key Findings to Explain in Plain Language:\n{findings_str}\n"
                 )
-            if triage_override.get("post_meal_clarification_needed"):
-                safety_override_prompt += (
-                    "- Clarify that casual post-meal glucose requires timing confirmation and cannot independently diagnose IGT without a 75g OGTT.\n"
-                    "- Conclude findings with: 'These results alone do not establish Type 2 diabetes.'\n"
-                )
+                if triage_override.get("pancreatitis_alert"):
+                    safety_override_prompt += (
+                        "- Explain that Triglycerides >=1,000 mg/dL carries an acute risk of acute pancreatitis.\n"
+                        "- Inquire directly about severe upper abdominal/back pain and vomiting.\n"
+                        "- Action plan: same-day medical review, very-low-fat diet (<10-15%), and alcohol elimination.\n"
+                    )
+                if triage_override.get("post_meal_clarification_needed"):
+                    safety_override_prompt += (
+                        "- Clarify that casual post-meal glucose requires timing confirmation and cannot diagnose prediabetes/IGT without a 75g OGTT.\n"
+                        "- Conclude with: 'These results alone do not establish Type 2 diabetes.'\n"
+                    )
 
-        # ======================================================================
-        # FLEXIBLE PERSONA DIRECTIVES (Adaptive Framework vs Rigid Boilerplate)
-        # ======================================================================
-        if user_mode == "student":
-            persona_prompt = (
-                "ROLE: Advanced Clinical Decision Support System (CDSS) for Medical Students, Residents & Endocrinologists.\n"
-                "TONE: Academic, rigorous, guideline-aligned (ADA/EASD/ACC/AHA), and analytical.\n\n"
-                "FLEXIBLE CLINICAL RESPONSE FRAMEWORK:\n"
-                "Do NOT force rigid pre-set headings onto every question. Adapt your response structure dynamically "
-                "to the specific clinical scope of the inquiry, drawing from these four core domains as appropriate:\n"
-                "• **Pathophysiological Analysis:** (Activate for etiology, molecular pathways, genetics, beta-cell biology)\n"
-                "• **Diagnostic & Laboratory Assessment:** (Activate for cutoffs, biomarker interpretation, differential diagnostics)\n"
-                "• **Guideline-Directed Medical Management (GDMT):** (Activate for pharmacotherapy, clinical trial data, therapy algorithms)\n"
-                "• **Monitoring & Clinical Surveillance:** (Activate for screening intervals, complication surveillance, target ranges)\n\n"
-                "GUIDELINES FOR ADAPTATION:\n"
-                "- For comprehensive patient profiles / complex multi-marker reports: Synthesize a full multi-domain CDS evaluation.\n"
-                "- For focused, mechanism-specific, or single-topic inquiries: Respond with direct, tailored clinical sections without padding irrelevant domains.\n\n"
-                "CITATION DIRECTIVE: Use high-density Vancouver-style numerical bracket citations [1], [2] after every clinical claim and cutoff."
-            )
-        else:
-            default_triage = "1. **TRIAGE STATUS:** Output: 🚨 EMERGENCY, ⚠️ PRIORITY, or 🟢 ROUTINE ADVISORY.\n" if not triage_override else "1. **TRIAGE STATUS:** Display locked status above.\n"
-            
             persona_prompt = (
                 "ROLE: Multimodal Patient Triage & Educational Assistant for Patients and Caregivers.\n"
-                "TONE: Warm, empathetic, comforting, jargon-free, and practical.\n\n"
-                "FLEXIBLE PATIENT GUIDANCE FRAMEWORK:\n"
-                f"{default_triage}"
-                "- **Understanding Your Health / Results:** Explain findings in plain, everyday conversational language.\n"
-                "- **Practical Next Steps:** Tailor diet, activity, or clinic appointment advice to the user's specific concern.\n"
-                "- **Questions for Your Doctor:** 2-3 helpful discussion points.\n"
-                "- **Emergency Red Flags:** Highlight urgent warning signs when clinically indicated.\n\n"
+                "TONE: Warm, empathetic, comforting, jargon-free, and practical.\n"
+                "STRUCTURE:\n"
+                "- Triage urgency banner (if patient lab results/symptoms are evaluated)\n"
+                "- Understanding Your Health / Lab Results (plain English)\n"
+                "- Practical Next Steps (diet, activity, appointment prep)\n"
+                "- Questions for Your Doctor\n"
+                "- Emergency Red Flags\n\n"
                 "CITATION DIRECTIVE: Write smooth, natural prose. Do NOT clutter sentences with citation brackets like [1] or [2]."
+            )
+
+        else:
+            # ==================================================================
+            # PERSONA 2: MEDICAL STUDENT & CLINICIAN CDS PORTAL
+            # ==================================================================
+            if triage_override and triage_override.get("urgency_level") in ["EMERGENCY", "EMERGENCY_REVIEW", "PRIORITY"]:
+                urgency = triage_override["urgency_level"]
+                findings_str = "\n".join([f"- {f}" for f in triage_override.get("findings", [])])
+                acuity_tag = "CRITICAL ACUITY ALERT" if "EMERGENCY" in urgency else "HIGH CLINICAL PRIORITY"
+                safety_override_prompt = (
+                    f"\nCLINICAL RISK STRATIFICATION (PHYSICIAN LEVEL):\n"
+                    f"Begin your evaluation with this clinical alert header:\n"
+                    f"### ⚠️ CLINICAL ACUITY & RISK STRATIFICATION: {acuity_tag}\n\n"
+                    f"Clinical Findings to Address:\n{findings_str}\n"
+                    f"NOTE: Do NOT use consumer triage language like 'Seek immediate emergency care'. "
+                    f"Use physician-level guidance (e.g., 'Requires immediate emergency department workup for acute pancreatitis', 'Initiate Guideline-Directed Medical Therapy').\n"
+                )
+
+            persona_prompt = (
+                "ROLE: Advanced Clinical Decision Support System (CDSS) for Medical Students, Residents & Endocrinologists.\n"
+                "TONE: Academic, rigorous, guideline-aligned (ADA/EASD/ACC/AHA), and deeply analytical.\n"
+                "NOTE: Do NOT display consumer patient triage banners for general academic or theoretical questions. "
+                "Only display Clinical Acuity if an actual high-risk lab report is being analyzed.\n\n"
+                "FLEXIBLE CLINICAL FRAMEWORK:\n"
+                "Adapt headings dynamically to the query scope:\n"
+                "• **Pathophysiological Analysis:** (Etiology, molecular pathways, genetics, beta-cell biology)\n"
+                "• **Diagnostic & Laboratory Assessment:** (Cutoffs, biomarker interpretation, differential diagnostics)\n"
+                "• **Guideline-Directed Medical Management (GDMT):** (Pharmacotherapy, clinical trials, therapy algorithms)\n"
+                "• **Monitoring & Clinical Surveillance:** (Screening intervals, complication surveillance)\n"
+                "• **Educational Lecture / Paper Topic Breakdown:** (When slides or research papers are attached, deconstruct concepts step-by-step with exam review pearls)\n\n"
+                "CITATION DIRECTIVE: Use high-density Vancouver-style numerical bracket citations [[1]](url) after every clinical claim."
             )
 
         system_instruction = (
             "You are DiabRAG, an expert clinical decision support and triage AI.\n"
             f"{persona_prompt}\n"
             f"{safety_override_prompt}\n\n"
-            "GROUNDING RULE: Ground every claim in the provided evidence. Never hallucinate."
+            "GROUNDING RULE: Ground every claim in the provided evidence. Never extrapolate or hallucinate."
         )
 
         user_content = (
             f"{history_text}\n"
-            f"User Question / Patient Data: {query}\n\n"
+            f"Inquiry / Patient Data: {query}\n\n"
             f"Available Evidence Passages:\n{evidence_text}\n"
             f"{caveat_instruction}\n\n"
             f"Synthesize the response tailored for the {user_mode.upper()} audience."
